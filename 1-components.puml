@@ -1,0 +1,74 @@
+@startuml photolab-components
+title Photo Lab: components and thread pools
+
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam defaultFontSize 12
+skinparam component {
+  BackgroundColor<<given>> #E8F0FE
+  BorderColor<<given>> #4A6FA5
+  BackgroundColor<<student>> #FFF2CC
+  BorderColor<<student>> #BF9000
+}
+skinparam node {
+  BackgroundColor #E2F0D9
+  BorderColor #548235
+}
+
+legend right
+  |= Colour |= Meaning |
+  |<#E8F0FE> | given |
+  |<#FFF2CC> | implemented by students |
+endlegend
+
+component "PhotoLab\n(experiment driver)" as Lab <<given>>
+
+package "Part 1: data parallelism" {
+  component "ParallelFilter\nsplitRows, apply, applyAsync" as PF <<student>>
+  component "Filter / BoxBlurFilter\n(rows [from, to))" as Flt <<given>>
+}
+
+package "Part 2: asynchronous batch" {
+  component "BatchRunner\nstart all, allOf, ordered reports" as Batch <<student>>
+  component "Pipeline\nload -> filter -> save -> report" as Pipe <<student>>
+  component "SequentialRunner\nstrategies S1 and S2" as Seq <<student>>
+}
+
+package "Part 3: pool pitfalls (extension)" {
+  component "StarvationDemo\nbug + 2 fixes" as Starve <<student>>
+}
+
+package "Infrastructure" {
+  component "Pools\nfixed(), close()" as Pools <<student>>
+  component "NamedThreadFactory" as NTF <<student>>
+  component "ImageSource\nsimulated disk" as Src <<given>>
+  component "ImageReport / BatchResult / Config" as Data <<given>>
+}
+
+node "io pool\n(8 threads: io-1 ... io-8)" as IO
+node "compute pool\n(one thread per core)" as CP
+
+Lab --> Batch : S3
+Lab --> Seq : S1, S2
+Lab --> PF : Part 1
+Lab --> Starve : Part 3
+Lab ..> Pools : create / close pools
+
+Batch --> Pipe : process(id) for every image
+Pipe --> Src : load, save
+Pipe --> PF : thenCompose(applyAsync)
+Seq --> PF : S2 only (apply)
+Seq --> Src
+Starve --> PF
+PF --> Flt : filter.apply(rows)
+
+Pools --> NTF : names the threads
+Pools ..> IO : creates
+Pools ..> CP : creates
+
+Pipe ..> IO : load, save
+PF ..> CP : strips
+Pipe ..> Data : builds
+Batch ..> Data : returns
+
+@enduml

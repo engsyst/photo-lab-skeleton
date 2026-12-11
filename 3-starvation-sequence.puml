@@ -1,0 +1,55 @@
+@startuml photolab-starvation
+title Photo Lab, Part 3: pool starvation deadlock and two fixes
+
+skinparam shadowing false
+skinparam sequenceMessageAlign left
+
+participant "main thread" as Main
+participant "pool\n(ONE thread: starve-1)" as Pool
+participant ParallelFilter as PF
+
+== The bug: a blocking task submits sub-tasks to its own pool ==
+Main -> Pool : submit(outer task)
+activate Pool
+Pool -> PF : apply(img, pool, strips)
+PF -> Pool : submit(strip 1..4)
+note right of Pool
+  The strips wait in the queue:
+  the only thread is busy running the outer task.
+end note
+PF -> PF : Future.get()  blocks starve-1
+note over Pool, PF #FFD9D9
+  starve-1 waits for strips, the strips wait for starve-1.
+  Nothing can ever run: the program hangs.
+end note
+Main -> Pool : outer.get(2 s)
+Pool --> Main : TimeoutException
+Main -> Pool : printStacks(), shutdownNow()
+deactivate Pool
+
+== Fix 1: do not block (non-blocking chain) ==
+Main -> Pool : supplyAsync(...).thenCompose(applyAsync)
+Pool -> PF : applyAsync(img, pool, strips)
+PF -> Pool : runAsync(strip 1..4)
+PF --> Pool : returns a future at once
+note right of Pool
+  The thread is free again and runs the queued strips
+  one after another. The future completes.
+end note
+Pool --> Main : result (main waits, not a pool thread)
+
+== Fix 2: separate pools ==
+participant "coordinator pool\n(1 thread)" as Coord
+participant "worker pool\n(N threads)" as Work
+Main -> Coord : submit(outer task)
+Coord -> PF : apply(img, workerPool, strips)
+PF -> Work : submit(strip 1..4)
+note right of Work
+  Blocking in the coordinator is safe:
+  the strips run in other threads.
+end note
+Work --> PF : strips done
+PF --> Coord : result
+Coord --> Main : result
+
+@enduml

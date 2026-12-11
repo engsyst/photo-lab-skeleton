@@ -1,0 +1,67 @@
+@startuml photolab-pipeline
+title Photo Lab, Part 2: asynchronous pipeline of one image
+
+skinparam shadowing false
+skinparam sequenceMessageAlign left
+autonumber
+
+participant "main thread" as Main
+participant BatchRunner as Batch
+participant Pipeline as Pipe
+participant "io pool" as IO
+participant ImageSource as Src
+participant ParallelFilter as PF
+participant "compute pool" as CP
+participant "timer\norTimeout(2000 ms)" as Timer
+
+== Start: all images at once, nothing blocks ==
+Main -> Batch : runAsync(cfg, 24 images)
+loop for every image id
+  Batch -> Pipe : process(id)
+  Pipe -> IO : supplyAsync(load)
+  Pipe -> Timer : orTimeout(2000 ms)
+  Pipe --> Batch : CompletableFuture<ImageReport>\n(returns immediately)
+  Batch -> Batch : thenAccept(progress line)
+end
+Batch -> Batch : allOf(all futures).join()\n(the only place where we wait)
+
+== One image, running inside the pools ==
+IO -> Src : load(id)  (sleeps 100-200 ms)
+
+alt image is corrupted (id % 7 == 3)
+  Src --> IO : CorruptedImageException
+  IO --> Pipe : chain completes exceptionally
+  Pipe -> Pipe : handle(...) -> ImageReport FAILED
+else loaded
+  Src --> IO : ImageData
+  IO -> PF : thenCompose(applyAsync(img))
+  note right of PF
+    strips read the same source array
+    and write different rows of dst:
+    no locks needed
+  end note
+  PF -> CP : runAsync(strip 1)
+  PF -> CP : runAsync(strip 2)
+  PF -> CP : runAsync(strip k)
+  CP --> PF : allOf(strips) completed
+  PF --> IO : thenApplyAsync(save)
+  IO -> Src : save(id, out)  (sleeps 50-100 ms)
+  Src --> IO : done
+  IO --> Pipe : result image
+  Pipe -> Pipe : handle(...) -> ImageReport OK + checksum
+end
+
+== Slow image (id 5): the timeout wins ==
+Timer -> Pipe : TimeoutException after 2000 ms
+Pipe -> Pipe : handle(...) -> ImageReport TIMED_OUT
+note over IO
+  The load of image 5 is not stopped by orTimeout:
+  it keeps sleeping until Pools.close() interrupts it.
+end note
+
+== Finish ==
+Batch --> Main : allOf completes -> BatchResult\n(reports in id order, total time)
+Main -> IO : Pools.close() (shutdown, awaitTermination, shutdownNow)
+Main -> CP : Pools.close()
+
+@enduml
